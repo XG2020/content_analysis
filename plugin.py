@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from nekro_agent.core.config import config as core_config
 from nekro_agent.services.agent.openai import gen_openai_chat_response
 from nekro_agent.adapters.onebot_v11.core.bot import get_bot
@@ -57,7 +57,7 @@ plugin = NekroPlugin(
     module_name="content_analysis",
     description="整合 B 站、知乎、抖音、小红书、微信文章的链接解析与内容提取能力",
     author="XGGM",
-    version="1.0.0",
+    version="1.1.0",
     url="https://github.com/XG2020/content_analysis",
     allow_sleep=True,
     sleep_brief="用于读取 B 站、知乎、抖音、小红书、微信文章链接内容，只在需要解析外部内容时激活。",
@@ -155,14 +155,31 @@ class ContentAgentConfig(ConfigBase):
     )
     ENABLE_AUTO_PARSE_LINKS: bool = Field(
         default=False,
-        title="检测链接自动解析",
-        description="开启后检测到 B站、知乎、抖音、小红书链接时，自动回复一条解析总结",
+        title="开启全会话自动解析",
+        description="开启时对所有会话自动解析；关闭时仅对白名单会话自动解析",
     )
     ENABLE_AUTO_PARSE_MEDIA_FORWARD: bool = Field(
         default=True,
         title="自动解析附带媒体发送",
         description="开启后，onebot_v11 会话中的自动解析会附带发送图片/视频；关闭后仅发送文字总结",
     )
+    AUTO_PARSE_CHAT_WHITELIST: list[str] = Field(
+        default=[],
+        title="自动解析白名单会话",
+        description="当自动解析总开关关闭时生效；仅在这些会话中自动解析链接，格式如 group_123456 或 private_78910",
+        json_schema_extra=ExtraField(sub_item_name="会话").model_dump(),
+    )
+
+    @field_validator("AUTO_PARSE_CHAT_WHITELIST", mode="before")
+    @classmethod
+    def validate_auto_parse_chat_whitelist(cls, v: Any) -> list[str]:
+        if isinstance(v, list):
+            return [str(item).strip() for item in v if str(item).strip()]
+        if isinstance(v, str):
+            if not v.strip():
+                return []
+            return [key.strip() for key in v.strip().splitlines() if key.strip()]
+        return []
 
 
 @plugin.mount_config()
@@ -367,6 +384,27 @@ def _cleanup_auto_parse_cache(now_ts: Optional[float] = None) -> None:
         _auto_parse_message_cache.pop(key, None)
 
 
+def _extract_chat_session_key(chat_key: str) -> str:
+    raw = str(chat_key or "").strip()
+    if not raw:
+        return ""
+    if "-" in raw:
+        return raw.split("-", 1)[1].strip()
+    return raw
+
+
+def _is_auto_parse_chat_allowed(chat_key: str) -> bool:
+    cfg = get_cfg()
+    if cfg.ENABLE_AUTO_PARSE_LINKS:
+        return True
+    whitelist = {
+        _extract_chat_session_key(item)
+        for item in cfg.AUTO_PARSE_CHAT_WHITELIST
+        if _extract_chat_session_key(item)
+    }
+    return _extract_chat_session_key(chat_key) in whitelist
+
+
 def _extract_bilibili_mid(text: str) -> Optional[str]:
     raw = str(text or "").strip()
     if not raw:
@@ -383,7 +421,7 @@ def _extract_bilibili_mid(text: str) -> Optional[str]:
 @plugin.mount_on_user_message()
 async def auto_parse_supported_links(_ctx: AgentCtx, message: ChatMessage) -> None:
     cfg = get_cfg()
-    if not cfg.ENABLE_AUTO_PARSE_LINKS:
+    if not _is_auto_parse_chat_allowed(_ctx.chat_key):
         return
     if getattr(message, "is_self", False):
         return

@@ -81,7 +81,12 @@
 - `SUMMARY_PROMPT`
   - 生成内容总结时使用的系统提示词
 - `ENABLE_AUTO_PARSE_LINKS`
-  - 是否在检测到相关平台链接时自动回复解析总结
+  - 开启时对所有会话自动回复解析总结
+  - 关闭时切换为白名单模式，仅对白名单会话自动解析
+- `AUTO_PARSE_CHAT_WHITELIST`
+  - 自动解析白名单会话
+  - 在 `ENABLE_AUTO_PARSE_LINKS = False` 时生效
+  - 填写后仅在这些会话中自动解析，格式如 `group_123456` 或 `private_78910`
 
 ## B站 Cookie 获取方法
 
