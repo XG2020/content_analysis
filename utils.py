@@ -36,6 +36,18 @@ def get_platform_display_name(platform: str) -> str:
         "douyin": "抖音",
         "xiaohongshu": "小红书",
         "wechat": "微信文章",
+        "xiaoheihe": "小黑盒",
+        "tieba": "百度贴吧",
+        "nga": "NGA",
+        "wechat_channels": "微信视频号",
+        "acfun": "AcFun",
+        "youtube": "YouTube",
+        "tiktok": "TikTok",
+        "instagram": "Instagram",
+        "twitter": "Twitter / X",
+        "iwara": "Iwara",
+        "pixiv": "Pixiv",
+        "kuaishou": "快手",
     }.get(platform, platform)
 
 def sanitize_clickable_urls(text: str) -> str:

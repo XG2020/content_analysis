@@ -29,12 +29,24 @@ from .common import (
 from .constants import (
     BILI_BVID_RE,
     BILI_URL_RE,
+    NGA_URL_RE,
+    TIEBA_URL_RE,
+    XIAOHEIHE_URL_RE,
     DOUYIN_LONG_RE,
     DOUYIN_SHORT_RE,
     WECHAT_ARTICLE_RE,
     XHS_LONG_RE,
     XHS_SHORT_RE,
     ZHIHU_URL_RE,
+    WECHAT_CHANNELS_URL_RE,
+    ACFUN_URL_RE,
+    YOUTUBE_URL_RE,
+    TIKTOK_URL_RE,
+    INSTAGRAM_URL_RE,
+    TWITTER_URL_RE,
+    IWARA_URL_RE,
+    PIXIV_URL_RE,
+    KUAISHOU_URL_RE,
 )
 from .utils import (
     download_remote_file_to_sandbox,
@@ -51,20 +63,40 @@ from .douyin_service import DouyinService
 from .wechat_service import WechatService
 from .xiaohongshu_service import XiaohongshuService
 from .zhihu_service import ZhihuService
+from .extended_service import ExtendedContentService
 
 plugin = NekroPlugin(
     name="多平台内容解析",
     module_name="content_analysis",
-    description="整合 B 站、知乎、抖音、小红书、微信文章的链接解析与内容提取能力",
+    description="整合 B 站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手的链接解析与内容提取能力",
     author="XGGM",
-    version="1.1.0",
+    version="1.3.0",
     url="https://github.com/XG2020/content_analysis",
     allow_sleep=True,
-    sleep_brief="用于读取 B 站、知乎、抖音、小红书、微信文章链接内容，只在需要解析外部内容时激活。",
+    sleep_brief="用于读取 B 站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手链接内容，只在需要解析外部内容时激活。",
 )
 
 
 class ContentAgentConfig(ConfigBase):
+    # 各平台独立开关：默认开启，升级后保持原有解析行为；关闭后自动识别会跳过该平台。
+    ENABLE_BILIBILI: bool = Field(default=True, title="启用 B站解析", description="是否启用 B站链接识别、解析和总结")
+    ENABLE_ZHIHU: bool = Field(default=True, title="启用知乎解析", description="是否启用知乎回答、文章和问题链接解析")
+    ENABLE_DOUYIN: bool = Field(default=True, title="启用抖音解析", description="是否启用抖音链接解析和媒体提取")
+    ENABLE_XIAOHONGSHU: bool = Field(default=True, title="启用小红书解析", description="是否启用小红书笔记链接解析和媒体提取")
+    ENABLE_WECHAT_ARTICLE: bool = Field(default=True, title="启用微信文章解析", description="是否启用微信公众号文章链接解析")
+    ENABLE_XIAOHEIHE: bool = Field(default=True, title="启用小黑盒解析", description="是否启用小黑盒帖子和游戏分享链接解析")
+    ENABLE_TIEBA: bool = Field(default=True, title="启用百度贴吧解析", description="是否启用百度贴吧帖子链接解析")
+    ENABLE_NGA: bool = Field(default=True, title="启用 NGA 解析", description="是否启用 NGA 帖子链接解析")
+    ENABLE_WECHAT_CHANNELS: bool = Field(default=True, title="启用微信视频号解析", description="是否启用微信视频号链接解析")
+    ENABLE_ACFUN: bool = Field(default=True, title="启用 AcFun 解析", description="是否启用 AcFun 视频和文章链接解析")
+    ENABLE_YOUTUBE: bool = Field(default=True, title="启用 YouTube 解析", description="是否启用 YouTube 视频、Shorts 和直播链接解析")
+    ENABLE_TIKTOK: bool = Field(default=True, title="启用 TikTok 解析", description="是否启用 TikTok 视频和图文链接解析")
+    ENABLE_INSTAGRAM: bool = Field(default=True, title="启用 Instagram 解析", description="是否启用 Instagram 帖子、Reels 和视频链接解析")
+    ENABLE_TWITTER: bool = Field(default=True, title="启用 Twitter / X 解析", description="是否启用 Twitter / X 状态链接解析")
+    ENABLE_IWARA: bool = Field(default=True, title="启用 Iwara 解析", description="是否启用 Iwara 视频和图片链接解析")
+    ENABLE_PIXIV: bool = Field(default=True, title="启用 Pixiv 解析", description="是否启用 Pixiv 插画链接解析")
+    ENABLE_KUAISHOU: bool = Field(default=True, title="启用快手解析", description="是否启用快手和 Kwai 链接解析")
+
     BILIBILI_COOKIE: str = Field(
         default="",
         title="B站 Cookie",
@@ -191,12 +223,49 @@ def get_cfg() -> ContentAgentConfig:
     return plugin.get_config(ContentAgentConfig)
 
 
+PLATFORM_CONFIG_FIELDS: dict[str, str] = {
+    "bilibili": "ENABLE_BILIBILI",
+    "zhihu": "ENABLE_ZHIHU",
+    "douyin": "ENABLE_DOUYIN",
+    "xiaohongshu": "ENABLE_XIAOHONGSHU",
+    "wechat": "ENABLE_WECHAT_ARTICLE",
+    "xiaoheihe": "ENABLE_XIAOHEIHE",
+    "tieba": "ENABLE_TIEBA",
+    "nga": "ENABLE_NGA",
+    "wechat_channels": "ENABLE_WECHAT_CHANNELS",
+    "acfun": "ENABLE_ACFUN",
+    "youtube": "ENABLE_YOUTUBE",
+    "tiktok": "ENABLE_TIKTOK",
+    "instagram": "ENABLE_INSTAGRAM",
+    "twitter": "ENABLE_TWITTER",
+    "iwara": "ENABLE_IWARA",
+    "pixiv": "ENABLE_PIXIV",
+    "kuaishou": "ENABLE_KUAISHOU",
+}
+GENERIC_SOCIAL_PLATFORMS = {
+    "wechat_channels", "acfun", "youtube", "tiktok", "instagram", "twitter", "iwara", "pixiv", "kuaishou",
+}
+MEDIA_FORWARD_PLATFORMS = {
+    "bilibili", "douyin", "xiaohongshu", "xiaoheihe", "tieba", "nga", *GENERIC_SOCIAL_PLATFORMS,
+}
+
+def _is_platform_enabled(platform: str) -> bool:
+    field_name = PLATFORM_CONFIG_FIELDS.get(platform)
+    return bool(getattr(get_cfg(), field_name, True)) if field_name else False
+
+
+def _ensure_platform_enabled(platform: str) -> None:
+    if not _is_platform_enabled(platform):
+        raise ValueError(f"{get_platform_display_name(platform)}解析已关闭，请在插件配置中开启对应开关")
+
+
 # Global service instances
 _bilibili_summary_service: Optional[BilibiliSummaryService] = None
 _zhihu_service: Optional[ZhihuService] = None
 _douyin_service: Optional[DouyinService] = None
 _wechat_service: Optional[WechatService] = None
 _xiaohongshu_service: Optional[XiaohongshuService] = None
+_extended_content_service: Optional[ExtendedContentService] = None
 
 _auto_parse_message_cache: dict[str, float] = {}
 
@@ -318,6 +387,16 @@ def _get_xiaohongshu_service() -> XiaohongshuService:
     return _xiaohongshu_service
 
 
+def _get_extended_content_service() -> ExtendedContentService:
+    global _extended_content_service
+    if _extended_content_service is None:
+        _extended_content_service = ExtendedContentService(
+            get_cfg=get_cfg,
+            make_client=_make_client,
+        )
+    return _extended_content_service
+
+
 def _get_wechat_service() -> WechatService:
     global _wechat_service
     if _wechat_service is None:
@@ -328,35 +407,45 @@ def _get_wechat_service() -> WechatService:
     return _wechat_service
 
 
-def _extract_first_supported_url(text_or_url: str) -> tuple[str, str]:
+def _extract_first_supported_url(text_or_url: str, *, include_disabled: bool = False) -> tuple[str, str]:
     text = str(text_or_url or "").strip()
     if not text:
         raise ValueError("参数不能为空")
 
-    bili_match = BILI_URL_RE.search(text)
-    if bili_match:
-        return "bilibili", bili_match.group(0)
+    patterns = [
+        ("bilibili", BILI_URL_RE, False),
+        ("zhihu", ZHIHU_URL_RE, False),
+        ("douyin", DOUYIN_SHORT_RE, True),
+        ("douyin", DOUYIN_LONG_RE, True),
+        ("xiaoheihe", XIAOHEIHE_URL_RE, True),
+        ("tieba", TIEBA_URL_RE, True),
+        ("nga", NGA_URL_RE, True),
+        ("xiaohongshu", XHS_SHORT_RE, True),
+        ("xiaohongshu", XHS_LONG_RE, True),
+        ("wechat", WECHAT_ARTICLE_RE, True),
+        ("wechat_channels", WECHAT_CHANNELS_URL_RE, True),
+        ("acfun", ACFUN_URL_RE, True),
+        ("youtube", YOUTUBE_URL_RE, True),
+        ("tiktok", TIKTOK_URL_RE, True),
+        ("instagram", INSTAGRAM_URL_RE, True),
+        ("twitter", TWITTER_URL_RE, True),
+        ("iwara", IWARA_URL_RE, True),
+        ("pixiv", PIXIV_URL_RE, True),
+        ("kuaishou", KUAISHOU_URL_RE, True),
+    ]
+    for platform, pattern, should_normalize in patterns:
+        match = pattern.search(text)
+        if match:
+            if not include_disabled and not _is_platform_enabled(platform):
+                continue
+            url = normalize_url(match.group(0)) if should_normalize else match.group(0)
+            return platform, url
 
-    zhihu_match = ZHIHU_URL_RE.search(text)
-    if zhihu_match:
-        return "zhihu", zhihu_match.group(0)
+    if BILI_BVID_RE.search(text) and (include_disabled or _is_platform_enabled("bilibili")):
+        bvid = BILI_BVID_RE.search(text).group(1).upper()
+        return "bilibili", f"https://www.bilibili.com/video/{bvid}"
 
-    douyin_match = DOUYIN_SHORT_RE.search(text) or DOUYIN_LONG_RE.search(text)
-    if douyin_match:
-        return "douyin", normalize_url(douyin_match.group(0))
-
-    xhs_match = XHS_SHORT_RE.search(text) or XHS_LONG_RE.search(text)
-    if xhs_match:
-        return "xiaohongshu", normalize_url(xhs_match.group(0))
-
-    wechat_match = WECHAT_ARTICLE_RE.search(text)
-    if wechat_match:
-        return "wechat", normalize_url(wechat_match.group(0))
-
-    if BILI_BVID_RE.search(text):
-        return "bilibili", f"https://www.bilibili.com/video/{BILI_BVID_RE.search(text).group(1).upper()}"
-
-    raise ValueError("未识别到受支持的平台链接，目前支持 B站、知乎、抖音、小红书、微信文章")
+    raise ValueError("未识别到受支持的平台链接，或该平台解析已关闭")
 
 
 def _get_message_text(message: ChatMessage) -> str:
@@ -457,7 +546,7 @@ async def auto_parse_supported_links(_ctx: AgentCtx, message: ChatMessage) -> No
         if (
             cfg.ENABLE_AUTO_PARSE_MEDIA_FORWARD
             and _ctx.chat_key.startswith("onebot_v11-")
-            and platform in {"bilibili", "douyin", "xiaohongshu"}
+            and platform in MEDIA_FORWARD_PLATFORMS
         ):
             try:
                 await send_supported_content_forward(
@@ -478,29 +567,30 @@ async def auto_parse_supported_links(_ctx: AgentCtx, message: ChatMessage) -> No
 
 @plugin.mount_prompt_inject_method("content_link_tools")
 async def content_link_tools_prompt(_ctx: AgentCtx) -> str:
+    enabled = [name for name in PLATFORM_CONFIG_FIELDS if _is_platform_enabled(name)]
+    display_names = ", ".join(get_platform_display_name(name) for name in enabled)
     tools = [
-        "parse_supported_content_link for Bilibili/Zhihu/Douyin/Xiaohongshu/WeChat Article",
-        "summarize_content_link to get an AI summary of the content",
+        f"parse_supported_content_link for enabled platforms: {display_names}",
+        "summarize_content_link to get an AI summary of supported content",
         "get_bilibili_latest_video for creator latest uploads",
     ]
     if _ctx.adapter_key == "onebot_v11":
-        tools.append(
-            "send_supported_content_forward to download local media and send a merged forward message with summary"
-        )
+        tools.append("send_supported_content_forward to download available media and send a merged forward message with summary")
     return "Available external content tools: " + ", ".join(tools) + "."
 
 
 @plugin.mount_sandbox_method(
     SandboxMethodType.AGENT,
     name="parse_supported_content_link",
-    description="解析 B站、知乎、抖音、小红书、微信文章链接并返回结构化内容，适合后续总结与问答。",
+    description="解析已启用平台的链接并返回结构化内容，支持 B站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手；适合后续总结与问答。",
 )
 async def parse_supported_content_link(
     _ctx: AgentCtx,
     text_or_url: str,
     include_transcript: bool = True,
 ) -> str:
-    platform, url = _extract_first_supported_url(text_or_url)
+    platform, url = _extract_first_supported_url(text_or_url, include_disabled=True)
+    _ensure_platform_enabled(platform)
     if platform == "bilibili":
         return await _get_bilibili_summary_service().build_bilibili_report(_ctx, url, include_transcript=include_transcript)
     if platform == "zhihu":
@@ -511,13 +601,21 @@ async def parse_supported_content_link(
         return await _get_xiaohongshu_service().build_xiaohongshu_report(url)
     if platform == "wechat":
         return await _get_wechat_service().build_wechat_report(url)
+    if platform == "xiaoheihe":
+        return await _get_extended_content_service().build_xiaoheihe_report(url)
+    if platform == "tieba":
+        return await _get_extended_content_service().build_tieba_report(url)
+    if platform == "nga":
+        return await _get_extended_content_service().build_nga_report(url)
+    if platform in GENERIC_SOCIAL_PLATFORMS:
+        return await _get_extended_content_service().build_generic_report(platform, url)
     raise ValueError(f"暂不支持的平台: {platform}")
 
 
 @plugin.mount_sandbox_method(
     SandboxMethodType.AGENT,
     name="summarize_content_link",
-    description="自动解析并总结 B站、知乎、抖音、小红书、微信文章链接内容。相比 parse_supported_content_link，它会额外调用 LLM 生成一份精简的总结。",
+    description="自动解析已启用平台的链接并调用 LLM 生成精简总结。相比 parse_supported_content_link，它会额外调用模型进行总结。",
 )
 async def summarize_content_link(
     _ctx: AgentCtx,
@@ -525,7 +623,8 @@ async def summarize_content_link(
     include_transcript: bool = True,
     model_group: Optional[str] = None,
 ) -> str:
-    platform, url = _extract_first_supported_url(text_or_url)
+    platform, url = _extract_first_supported_url(text_or_url, include_disabled=True)
+    _ensure_platform_enabled(platform)
     if platform == "bilibili":
         return await _get_bilibili_summary_service().build_bilibili_structured_summary(
             _ctx,
@@ -544,6 +643,7 @@ async def summarize_content_link(
     description="根据 B站 UID、空间链接或 UP 主昵称，获取 UP 主最新一条视频信息。",
 )
 async def get_bilibili_latest_video(_ctx: AgentCtx, up_input: str) -> str:
+    _ensure_platform_enabled("bilibili")
     raw = str(up_input or "").strip()
     if not raw:
         raise ValueError("up_input 不能为空")
@@ -604,7 +704,8 @@ async def send_supported_content_forward(
     if not target_chat_key:
         raise ValueError("缺少目标 chat_key")
 
-    platform, url = _extract_first_supported_url(text_or_url)
+    platform, url = _extract_first_supported_url(text_or_url, include_disabled=True)
+    _ensure_platform_enabled(platform)
     cfg = get_cfg()
 
     # 如果未提供总结，则自动生成
@@ -671,6 +772,58 @@ async def send_supported_content_forward(
                 "platform": "xiaohongshu", "title": str(note.get("title") or ""), "author": str(note.get("author") or ""),
                 "source_url": xhs_source_url, "cover_image_paths": image_paths[:1], "video_paths": [], "image_paths": image_paths,
             }
+        if platform in {"xiaoheihe", "tieba", "nga"}:
+            service = _get_extended_content_service()
+            if platform == "xiaoheihe":
+                result = await service.resolve_xiaoheihe(url)
+            else:
+                result = await service.resolve_forum_media(platform, url)
+            image_urls = [str(item) for item in (result.get("image_urls") or [])[:max_items]]
+            image_paths = await asyncio.gather(*[
+                download_remote_file_to_sandbox(
+                    _ctx, item, _make_client,
+                    headers={"Referer": str(result.get("source_url") or url)},
+                    filename_prefix=f"{result.get('title') or platform}_{idx + 1}",
+                )
+                for idx, item in enumerate(image_urls)
+            ])
+            return {
+                "platform": platform, "title": str(result.get("title") or ""),
+                "author": str(result.get("author") or ""), "source_url": str(result.get("source_url") or url),
+                "cover_image_paths": image_paths[:1], "video_paths": [], "image_paths": image_paths,
+                "file_paths": [],
+            }
+        if platform in GENERIC_SOCIAL_PLATFORMS:
+            service = _get_extended_content_service()
+            result = await service.resolve_generic(platform, url)
+            source_url = str(result.get("source_url") or url)
+            headers = {"Referer": source_url, **service._generic_headers(platform)}
+            image_urls = [str(item) for item in (result.get("image_urls") or [])[:max_items]]
+            image_paths = []
+            for idx, item in enumerate(image_urls):
+                try:
+                    image_paths.append(await download_remote_file_to_sandbox(
+                        _ctx, item, _make_client, headers=headers,
+                        filename_prefix=f"{result.get('title') or platform}_{idx + 1}",
+                    ))
+                except Exception as media_exc:
+                    core.logger.warning(f"{platform} 图片下载失败，跳过该媒体: {media_exc}")
+            video_paths = []
+            video_url = str(result.get("video_url") or "")
+            if video_url:
+                try:
+                    video_paths.append(await download_remote_file_to_sandbox(
+                        _ctx, video_url, _make_client, headers=headers,
+                        filename_prefix=f"{result.get('title') or platform}_video",
+                    ))
+                except Exception as media_exc:
+                    core.logger.warning(f"{platform} 视频下载失败，回退为文字/封面: {media_exc}")
+            return {
+                "platform": platform, "title": str(result.get("title") or ""),
+                "author": str(result.get("author") or ""), "source_url": source_url,
+                "cover_image_paths": image_paths[:1], "video_paths": video_paths,
+                "image_paths": image_paths, "file_paths": [],
+            }
         if platform == "zhihu":
             service = _get_zhihu_service()
             ct, cid = service.detect_zhihu_content(url)
@@ -695,6 +848,7 @@ async def send_supported_content_forward(
     cover_image_paths = bundle.get("cover_image_paths") or []
     image_paths = [p for p in (bundle.get("image_paths") or []) if p not in cover_image_paths]
     video_paths = bundle.get("video_paths") or []
+    file_paths = bundle.get("file_paths") or []
 
     if target_chat_key.startswith("onebot_v11-"):
         def _build_node(text: str = "", imgs: Optional[list[str]] = None, vids: Optional[list[str]] = None):
@@ -722,6 +876,11 @@ async def send_supported_content_forward(
             nodes.append(_build_node(vids=[v]))
         for i in image_paths:
             nodes.append(_build_node(imgs=[i]))
+        for f in file_paths:
+            host_p = Path(_ctx.fs.get_file(f))
+            ob_p = build_onebot_server_path(host_p)
+            norm = f"file://{ob_p}" if ob_p else f"file://{f}"
+            nodes.append([{"type": "file", "data": {"file": norm}}])
         nodes.append(_build_node(text=summary_text))
 
         bot = get_bot()
@@ -748,6 +907,7 @@ async def send_supported_content_forward(
     for p in cover_image_paths: await _ctx.ms.send_image(target_chat_key, p, _ctx)
     for p in video_paths: await _ctx.ms.send_file(target_chat_key, p, _ctx)
     for p in image_paths: await _ctx.ms.send_image(target_chat_key, p, _ctx)
+    for p in file_paths: await _ctx.ms.send_file(target_chat_key, p, _ctx)
     await _ctx.ms.send_text(target_chat_key, summary_text, _ctx)
     return "ok"
 
@@ -764,10 +924,11 @@ async def collect_content_agent_methods(_ctx: AgentCtx) -> list[Any]:
 
 @plugin.mount_cleanup_method()
 async def clean_up() -> None:
-    global _bilibili_summary_service, _zhihu_service, _douyin_service, _wechat_service, _xiaohongshu_service
+    global _bilibili_summary_service, _zhihu_service, _douyin_service, _wechat_service, _xiaohongshu_service, _extended_content_service
     _bilibili_summary_service = None
     _zhihu_service = None
     _douyin_service = None
     _wechat_service = None
     _xiaohongshu_service = None
+    _extended_content_service = None
     _auto_parse_message_cache.clear()
