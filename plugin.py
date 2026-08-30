@@ -613,6 +613,19 @@ async def parse_supported_content_link(
     text_or_url: str,
     include_transcript: bool = True,
 ) -> str:
+    """解析一个已启用平台的内容链接，并返回供模型继续理解的结构化报告。
+
+    Args:
+        text_or_url (str): 包含受支持平台链接的文本，或单独的内容链接。
+        include_transcript (bool): 解析 B 站视频时是否尽量包含字幕/转录文本。
+
+    Returns:
+        str: 包含平台、标题、作者、正文、媒体信息等内容的结构化文本报告。
+
+    Raises:
+        ValueError: 输入中没有受支持的链接，或链接所属平台已被关闭。
+        Exception: 底层平台解析服务请求失败时，向上抛出原始异常。
+    """
     platform, url = _extract_first_supported_url(text_or_url, include_disabled=True)
     _ensure_platform_enabled(platform)
     if platform == "bilibili":
@@ -649,6 +662,20 @@ async def summarize_content_link(
     include_transcript: bool = True,
     model_group: Optional[str] = None,
 ) -> str:
+    """解析内容链接并调用模型生成适合直接回复用户的摘要。
+
+    Args:
+        text_or_url (str): 包含受支持平台链接的文本，或单独的内容链接。
+        include_transcript (bool): 解析 B 站视频时是否尽量使用字幕/转录文本。
+        model_group (Optional[str]): 可选的模型组名称；为空时使用插件或系统默认模型。
+
+    Returns:
+        str: 面向用户的精简内容摘要，包含必要的来源与关键信息。
+
+    Raises:
+        ValueError: 输入中没有受支持的链接，或链接所属平台已被关闭。
+        Exception: 内容解析或模型总结失败时，向上抛出原始异常。
+    """
     platform, url = _extract_first_supported_url(text_or_url, include_disabled=True)
     _ensure_platform_enabled(platform)
     if platform == "bilibili" and _is_bilibili_video_url(url):
@@ -669,6 +696,18 @@ async def summarize_content_link(
     description="根据 B站 UID、空间链接或 UP 主昵称，获取 UP 主最新一条视频信息。",
 )
 async def get_bilibili_latest_video(_ctx: AgentCtx, up_input: str) -> str:
+    """获取指定 B 站 UP 主最新发布的一条视频信息。
+
+    Args:
+        up_input (str): B 站用户 UID、个人空间链接或可搜索的 UP 主昵称。
+
+    Returns:
+        str: 包含 UP 主信息、最新视频标题、链接、发布时间、时长和简介的结构化文本。
+
+    Raises:
+        ValueError: 输入为空、未找到对应 UP 主，或该 UP 主没有可用的最新视频。
+        Exception: B 站接口请求或数据解析失败时，向上抛出原始异常。
+    """
     _ensure_platform_enabled("bilibili")
     raw = str(up_input or "").strip()
     if not raw:
@@ -726,6 +765,20 @@ async def send_supported_content_forward(
     summary: str = "",
     chat_key: str = "",
 ) -> str:
+    """发送已解析内容及其可下载媒体。
+
+    Args:
+        text_or_url (str): 包含受支持平台链接的文本，或单独的内容链接。
+        summary (str): 可选的发送摘要；为空时会先解析内容并自动生成摘要。
+        chat_key (str): 可选的目标聊天标识；为空时使用当前上下文所在频道。
+
+    Returns:
+        str: 发送结果说明，包括目标频道、发送的媒体数量以及是否使用合并转发。
+
+    Raises:
+        ValueError: 缺少目标频道、链接不受支持或所属平台已被关闭。
+        Exception: 媒体下载、适配器发送或合并转发失败时，向上抛出原始异常。
+    """
     target_chat_key = str(chat_key or _ctx.chat_key or "").strip()
     if not target_chat_key:
         raise ValueError("缺少目标 chat_key")
