@@ -48,6 +48,7 @@ def get_platform_display_name(platform: str) -> str:
         "iwara": "Iwara",
         "pixiv": "Pixiv",
         "kuaishou": "快手",
+        "weibo": "微博",
     }.get(platform, platform)
 
 def sanitize_clickable_urls(text: str) -> str:

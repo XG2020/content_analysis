@@ -23,7 +23,7 @@ from .common import (
     normalize_url,
 )
 from .constants import (
-    BILI_AID_RE,
+    BILI_AID_JSON_RE,
     BILI_BVID_RE,
     BILI_URL_RE,
     WBI_MIXIN_KEY_ENC_TAB,
@@ -124,7 +124,7 @@ class BilibiliSummaryService:
 
     def _extract_bili_identifiers_from_html(self, html: str) -> tuple[Optional[str], Optional[str]]:
         bvid_match = BILI_BVID_RE.search(html)
-        aid_match = BILI_AID_RE.search(html)
+        aid_match = BILI_AID_JSON_RE.search(html)
         bvid = bvid_match.group(1).upper() if bvid_match else None
         aid = aid_match.group(1) if aid_match else None
         return bvid, aid

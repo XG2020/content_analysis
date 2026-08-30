@@ -1,11 +1,13 @@
 import re
 
 BILI_URL_RE = re.compile(
-    r"https?://(?:www\.)?(?:bilibili\.com/video/[^\s'\"<>]+|b23\.tv/[^\s'\"<>]+)",
+    r"https?://(?:(?:www\.|m\.)?bilibili\.com/(?:video|read/cv|opus|dynamic|favlist|live|audio|space)/[^\s'\"<>]+|"
+    r"b23\.tv/[^\s'\"<>]+|bili2233\.cn/[^\s'\"<>]+)",
     re.IGNORECASE,
 )
 BILI_BVID_RE = re.compile(r"(?<![0-9A-Za-z])(BV[0-9A-Za-z]{10})(?![0-9A-Za-z])", re.IGNORECASE)
-BILI_AID_RE = re.compile(r'"aid"\s*:\s*(\d+)', re.IGNORECASE)
+BILI_AID_RE = re.compile(r"(?<![0-9A-Za-z])av(\d+)(?![0-9A-Za-z])", re.IGNORECASE)
+BILI_AID_JSON_RE = re.compile(r'"aid"\s*:\s*(\d+)', re.IGNORECASE)
 
 ZHIHU_ANSWER_RE = re.compile(
     r"https?://(?:www\.)?zhihu\.com/question/\d+/answer/(\d+)", re.IGNORECASE
@@ -109,8 +111,15 @@ PIXIV_URL_RE = re.compile(
     r"(?:https?://)?(?:www\.)?pixiv\.net/member_illust\.php\?[^\s<>]*illust_id=\d+[^\s<>]*",
     re.IGNORECASE,
 )
+PIXIV_PID_RE = re.compile(r"(?<![A-Za-z])(?:pixivid|pid)\s*(\d+)(?![A-Za-z0-9])", re.IGNORECASE)
+WEIBO_URL_RE = re.compile(
+    r"https?://(?:(?:(?:www|m)\.)?(?:weibo\.com|weibo\.cn)|video\.weibo\.com|mapp\.api\.weibo\.cn)/[^\s<>\"\']+|"
+    r"https?://card\.weibo\.com/article/[^\s<>\"\']+",
+    re.IGNORECASE,
+)
+
 KUAISHOU_URL_RE = re.compile(
-    r"(?:https?://)?(?:(?:www\.)?kuaishou\.com/[^\s<>]*|v\.kuaishou\.com/[A-Za-z0-9_-]+[^\s<>]*|"
-    r"(?:www\.)?kwai\.com/[^\s<>]*)",
+    r"(?:https?://)?(?:(?:www\.)?kuaishou\.com/[^\s<>]*|v\.kuaishou\.com/[A-Za-z0-9._?%&+=/#-]+|"
+    r"(?:www\.)?kwai\.com/[^\s<>]*|(?:v\.m\.)?chenzhongtech\.com/fw/[^\s<>]*)",
     re.IGNORECASE,
 )

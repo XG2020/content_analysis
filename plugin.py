@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any, Optional
 
@@ -28,6 +29,7 @@ from .common import (
 )
 from .constants import (
     BILI_BVID_RE,
+    BILI_AID_RE,
     BILI_URL_RE,
     NGA_URL_RE,
     TIEBA_URL_RE,
@@ -46,7 +48,9 @@ from .constants import (
     TWITTER_URL_RE,
     IWARA_URL_RE,
     PIXIV_URL_RE,
+    PIXIV_PID_RE,
     KUAISHOU_URL_RE,
+    WEIBO_URL_RE,
 )
 from .utils import (
     download_remote_file_to_sandbox,
@@ -68,12 +72,12 @@ from .extended_service import ExtendedContentService
 plugin = NekroPlugin(
     name="多平台内容解析",
     module_name="content_analysis",
-    description="整合 B 站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手的链接解析与内容提取能力",
+    description="整合 B 站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手、微博的链接解析与内容提取能力",
     author="XGGM",
-    version="1.3.0",
+    version="1.5.0",
     url="https://github.com/XG2020/content_analysis",
     allow_sleep=True,
-    sleep_brief="用于读取 B 站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手链接内容，只在需要解析外部内容时激活。",
+    sleep_brief="用于读取 B 站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手、微博链接内容，只在需要解析外部内容时激活。",
 )
 
 
@@ -96,6 +100,7 @@ class ContentAgentConfig(ConfigBase):
     ENABLE_IWARA: bool = Field(default=True, title="启用 Iwara 解析", description="是否启用 Iwara 视频和图片链接解析")
     ENABLE_PIXIV: bool = Field(default=True, title="启用 Pixiv 解析", description="是否启用 Pixiv 插画链接解析")
     ENABLE_KUAISHOU: bool = Field(default=True, title="启用快手解析", description="是否启用快手和 Kwai 链接解析")
+    ENABLE_WEIBO: bool = Field(default=True, title="启用微博解析", description="是否启用微博博文、视频和文章链接解析")
 
     BILIBILI_COOKIE: str = Field(
         default="",
@@ -241,9 +246,10 @@ PLATFORM_CONFIG_FIELDS: dict[str, str] = {
     "iwara": "ENABLE_IWARA",
     "pixiv": "ENABLE_PIXIV",
     "kuaishou": "ENABLE_KUAISHOU",
+    "weibo": "ENABLE_WEIBO",
 }
 GENERIC_SOCIAL_PLATFORMS = {
-    "wechat_channels", "acfun", "youtube", "tiktok", "instagram", "twitter", "iwara", "pixiv", "kuaishou",
+    "wechat_channels", "acfun", "youtube", "tiktok", "instagram", "twitter", "iwara", "pixiv", "kuaishou", "weibo",
 }
 MEDIA_FORWARD_PLATFORMS = {
     "bilibili", "douyin", "xiaohongshu", "xiaoheihe", "tieba", "nga", *GENERIC_SOCIAL_PLATFORMS,
@@ -432,6 +438,7 @@ def _extract_first_supported_url(text_or_url: str, *, include_disabled: bool = F
         ("iwara", IWARA_URL_RE, True),
         ("pixiv", PIXIV_URL_RE, True),
         ("kuaishou", KUAISHOU_URL_RE, True),
+        ("weibo", WEIBO_URL_RE, True),
     ]
     for platform, pattern, should_normalize in patterns:
         match = pattern.search(text)
@@ -441,9 +448,17 @@ def _extract_first_supported_url(text_or_url: str, *, include_disabled: bool = F
             url = normalize_url(match.group(0)) if should_normalize else match.group(0)
             return platform, url
 
-    if BILI_BVID_RE.search(text) and (include_disabled or _is_platform_enabled("bilibili")):
-        bvid = BILI_BVID_RE.search(text).group(1).upper()
-        return "bilibili", f"https://www.bilibili.com/video/{bvid}"
+    pixiv_pid_match = PIXIV_PID_RE.search(text)
+    if pixiv_pid_match and (include_disabled or _is_platform_enabled("pixiv")):
+        return "pixiv", f"https://www.pixiv.net/artworks/{pixiv_pid_match.group(1)}"
+
+    bvid_match = BILI_BVID_RE.search(text)
+    if bvid_match and (include_disabled or _is_platform_enabled("bilibili")):
+        return "bilibili", f"https://www.bilibili.com/video/{bvid_match.group(1).upper()}"
+
+    aid_match = BILI_AID_RE.search(text)
+    if aid_match and (include_disabled or _is_platform_enabled("bilibili")):
+        return "bilibili", f"https://www.bilibili.com/video/av{aid_match.group(1)}"
 
     raise ValueError("未识别到受支持的平台链接，或该平台解析已关闭")
 
@@ -492,6 +507,15 @@ def _is_auto_parse_chat_allowed(chat_key: str) -> bool:
         if _extract_chat_session_key(item)
     }
     return _extract_chat_session_key(chat_key) in whitelist
+
+
+def _is_bilibili_video_url(url: str) -> bool:
+    """区分 B站视频链接与动态、专栏、直播、收藏夹等特殊链接。"""
+    normalized = normalize_url(url).lower()
+    if "b23.tv/" in normalized or "bili2233.cn/" in normalized:
+        return True
+    path = urlparse(normalized).path
+    return path.startswith("/video/") or "/video/" in path
 
 
 def _extract_bilibili_mid(text: str) -> Optional[str]:
@@ -582,7 +606,7 @@ async def content_link_tools_prompt(_ctx: AgentCtx) -> str:
 @plugin.mount_sandbox_method(
     SandboxMethodType.AGENT,
     name="parse_supported_content_link",
-    description="解析已启用平台的链接并返回结构化内容，支持 B站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手；适合后续总结与问答。",
+    description="解析已启用平台的链接并返回结构化内容，支持 B站（视频、动态、专栏、Opus、直播、收藏夹）、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手、微博；适合后续总结与问答。",
 )
 async def parse_supported_content_link(
     _ctx: AgentCtx,
@@ -592,7 +616,9 @@ async def parse_supported_content_link(
     platform, url = _extract_first_supported_url(text_or_url, include_disabled=True)
     _ensure_platform_enabled(platform)
     if platform == "bilibili":
-        return await _get_bilibili_summary_service().build_bilibili_report(_ctx, url, include_transcript=include_transcript)
+        if _is_bilibili_video_url(url):
+            return await _get_bilibili_summary_service().build_bilibili_report(_ctx, url, include_transcript=include_transcript)
+        return await _get_extended_content_service().build_bilibili_special_report(url)
     if platform == "zhihu":
         return await _get_zhihu_service().build_zhihu_report(url)
     if platform == "douyin":
@@ -625,7 +651,7 @@ async def summarize_content_link(
 ) -> str:
     platform, url = _extract_first_supported_url(text_or_url, include_disabled=True)
     _ensure_platform_enabled(platform)
-    if platform == "bilibili":
+    if platform == "bilibili" and _is_bilibili_video_url(url):
         return await _get_bilibili_summary_service().build_bilibili_structured_summary(
             _ctx,
             url,
@@ -717,7 +743,7 @@ async def send_supported_content_forward(
     # Build Media Bundle logic
     async def _build_bundle():
         max_items = max(1, int(cfg.MAX_FORWARD_MEDIA_ITEMS))
-        if platform == "bilibili":
+        if platform == "bilibili" and _is_bilibili_video_url(url):
             service = _get_bilibili_summary_service()
             resolved = await service.resolve_bili_url(url)
             view, bvid = await service.fetch_bili_view_from_resolved_url(resolved)
@@ -730,6 +756,28 @@ async def send_supported_content_forward(
                 "author": str((view.get("owner") or {}).get("name") or ""),
                 "source_url": resolved, "cover_image_paths": cover_image_paths,
                 "video_paths": [video_path], "image_paths": [],
+            }
+        if platform == "bilibili":
+            # 动态、专栏、Opus、直播、收藏夹等不是单个视频，不能走视频下载接口。
+            service = _get_extended_content_service()
+            result = await service.resolve_generic(platform, url)
+            source_url = str(result.get("source_url") or url)
+            headers = {"Referer": source_url, **service._generic_headers(platform)}
+            image_urls = [str(item) for item in (result.get("image_urls") or [])[:max_items]]
+            image_paths = []
+            for idx, item in enumerate(image_urls):
+                try:
+                    image_paths.append(await download_remote_file_to_sandbox(
+                        _ctx, item, _make_client, headers=headers,
+                        filename_prefix=f"{result.get('title') or 'bilibili'}_{idx + 1}",
+                    ))
+                except Exception as media_exc:
+                    core.logger.warning(f"B站特殊页面图片下载失败，跳过该媒体: {media_exc}")
+            return {
+                "platform": "bilibili", "title": str(result.get("title") or ""),
+                "author": str(result.get("author") or ""), "source_url": source_url,
+                "cover_image_paths": image_paths[:1], "video_paths": [],
+                "image_paths": image_paths, "file_paths": [],
             }
         if platform == "douyin":
             service = _get_douyin_service()

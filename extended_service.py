@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import html
 import json
 import re
@@ -217,6 +218,23 @@ class ExtendedContentService:
             return {}
         return payload if isinstance(payload, dict) else {}
 
+    async def _request_json_post(
+        self,
+        url: str,
+        *,
+        data: Any = None,
+        headers: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """安全发送公开 JSON/表单接口请求；错误页或非对象响应统一降级为空字典。"""
+        try:
+            async with self._make_client(timeout=self._get_cfg().REQUEST_TIMEOUT, headers=headers) as client:
+                response = await client.post(url, data=data, follow_redirects=True)
+                response.raise_for_status()
+                payload = json.loads(response.text)
+        except (TypeError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
     @staticmethod
     def _generic_headers(platform: str) -> dict[str, str]:
         hosts = {
@@ -229,6 +247,8 @@ class ExtendedContentService:
             "iwara": "https://www.iwara.tv/",
             "pixiv": "https://www.pixiv.net/",
             "kuaishou": "https://www.kuaishou.com/",
+            "weibo": "https://weibo.com/",
+            "bilibili": "https://www.bilibili.com/",
         }
         return {
             "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
@@ -256,6 +276,327 @@ class ExtendedContentService:
             or "video_url=" in query
         )
 
+    @staticmethod
+    def _decode_embedded_json(raw: str) -> Any:
+        """解析页面脚本中的 JSON 或 JSON.parse(\"...\")，失败时返回 None。"""
+        decoder = json.JSONDecoder()
+        value = raw.lstrip()
+        try:
+            parsed, _ = decoder.raw_decode(value)
+            return parsed
+        except (TypeError, ValueError):
+            pass
+        parse_match = re.match(r"JSON\.parse\(\s*([\"'])(.*?)\1\s*\)", value, re.IGNORECASE | re.DOTALL)
+        if parse_match:
+            try:
+                if parse_match.group(1) == '"':
+                    encoded = json.loads(parse_match.group(1) + parse_match.group(2) + parse_match.group(1))
+                else:
+                    encoded = ast.literal_eval(parse_match.group(1) + parse_match.group(2) + parse_match.group(1))
+                return json.loads(encoded)
+            except (TypeError, ValueError, SyntaxError, UnicodeDecodeError):
+                return None
+        return None
+
+    @classmethod
+    def _extract_json_assignment(cls, page_html: str, names: tuple[str, ...]) -> Any:
+        """从 window/全局变量赋值中安全提取 JSON，避免直接对 HTML 调用 response.json。"""
+        for name in names:
+            pattern = re.compile(
+                rf"(?:window\.|globalThis\.|var\s+|let\s+|const\s+)?{re.escape(name)}\s*=\s*",
+                re.IGNORECASE,
+            )
+            for match in pattern.finditer(page_html):
+                value = cls._decode_embedded_json(page_html[match.end():])
+                if value is not None:
+                    return value
+        return None
+
+    @classmethod
+    def _extract_script_payloads(cls, page_html: str, names: tuple[str, ...]) -> list[Any]:
+        """提取 Next.js/平台 JSON script 标签；这些数据通常不是变量赋值形式。"""
+        payloads: list[Any] = []
+        for name in names:
+            pattern = re.compile(
+                rf"<script\b[^>]*(?:id|data-name)=[\"']{re.escape(name)}[\"'][^>]*>(.*?)</script\s*>",
+                re.IGNORECASE | re.DOTALL,
+            )
+            for match in pattern.finditer(page_html):
+                value = cls._decode_embedded_json(html.unescape(match.group(1)))
+                if value is not None:
+                    payloads.append(value)
+        return payloads
+
+    @staticmethod
+    def _walk_payload(value: Any):
+        """遍历平台初始状态，抽取常见标题、作者和媒体字段。"""
+        if isinstance(value, dict):
+            yield value
+            for child in value.values():
+                yield from ExtendedContentService._walk_payload(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from ExtendedContentService._walk_payload(child)
+
+    @staticmethod
+    def _payload_urls(value: Any, *, video: bool = False) -> list[str]:
+        urls: list[str] = []
+        for item in ExtendedContentService._walk_payload(value):
+            for key, raw in item.items():
+                key_lower = str(key).lower()
+                if video:
+                    wanted = any(token in key_lower for token in ("video", "playurl", "play_url", "stream", "m3u8", "masterurl", "mainmv"))
+                else:
+                    wanted = any(token in key_lower for token in ("image", "cover", "thumbnail", "avatar", "headurl", "imgurl", "picture", "pic"))
+                    # 作者头像属于元数据，不应被当成帖子媒体发送；保留 cover/pic/image 等正文图片。
+                    if wanted and any(token in key_lower for token in ("avatar", "head", "profile")) and not any(token in key_lower for token in ("cover", "image", "picture", "pic")):
+                        wanted = False
+                if not wanted:
+                    continue
+                candidates: list[Any] = [raw]
+                if isinstance(raw, dict):
+                    candidates.extend(raw.get(key2) for key2 in ("url", "url_list", "urlList", "src", "uri", "masterUrl", "videoUrl") if raw.get(key2))
+                elif isinstance(raw, list):
+                    candidates = raw
+                for candidate in candidates:
+                    if isinstance(candidate, str):
+                        candidate = candidate.replace("\\/", "/")
+                        if candidate.startswith("//"):
+                            candidate = "https:" + candidate
+                        if candidate.startswith(("http://", "https://")) and candidate not in urls:
+                            urls.append(candidate)
+                    elif isinstance(candidate, dict):
+                        for nested_key in ("url", "src", "uri", "masterUrl", "videoUrl"):
+                            nested = candidate.get(nested_key)
+                            if isinstance(nested, str):
+                                nested = nested.replace("\\/", "/")
+                                if nested.startswith("//"):
+                                    nested = "https:" + nested
+                                if nested.startswith(("http://", "https://")) and nested not in urls:
+                                    urls.append(nested)
+        return urls
+
+    @staticmethod
+    def _extract_media_urls_from_html(page_html: str) -> tuple[list[str], list[str]]:
+        """补充未被 HTMLParser/JSON-LD 捕获的显式媒体 URL。"""
+        candidates = re.findall(
+            r"(?:https?:)?//[^\s\"'<>\\]+|https?://[^\s\"'<>]+",
+            page_html,
+            re.IGNORECASE,
+        )
+        images: list[str] = []
+        videos: list[str] = []
+        for item in candidates:
+            item = html.unescape(item).replace("\\/", "/")
+            if item.startswith("//"):
+                item = "https:" + item
+            item = item.rstrip("\\.,;)]}")
+            if not item.startswith(("http://", "https://")):
+                continue
+            lower = item.lower()
+            if re.search(r"\.(?:jpg|jpeg|png|gif|webp|avif|bmp)(?:[?#]|$)", lower) or any(token in lower for token in ("image", "img", "avatar", "cover", "thumbnail")):
+                if item not in images:
+                    images.append(item)
+            elif re.search(r"\.(?:mp4|webm|mov|m4v|m3u8)(?:[?#]|$)", lower) or any(token in lower for token in ("video", "playurl", "play_url", "m3u8", "stream")):
+                if item not in videos:
+                    videos.append(item)
+        return images[:30], videos[:30]
+
+    @classmethod
+    def _merge_special_payload(cls, platform: str, page_html: str, result: dict[str, Any]) -> dict[str, Any]:
+        """吸收 AstrBot 各平台解析器依赖的公开初始状态字段。"""
+        payloads: list[Any] = []
+        assignment_names = {
+            "acfun": ("videoInfo",),
+            "kuaishou": ("INIT_STATE", "initState"),
+            "weibo": ("__INITIAL_STATE__", "$CONFIG", "pageData"),
+            "pixiv": ("preloadData", "__INITIAL_STATE__"),
+            "tiktok": ("SIGI_STATE", "__UNIVERSAL_DATA_FOR_REHYDRATION__", "__NEXT_DATA__"),
+            "instagram": ("__NEXT_DATA__", "__additionalDataLoaded", "_sharedData"),
+            "twitter": ("__NEXT_DATA__",),
+            "wechat_channels": ("feedInfo", "__INITIAL_STATE__"),
+        }.get(platform, ("__NEXT_DATA__", "__INITIAL_STATE__"))
+        for name in assignment_names:
+            value = cls._extract_json_assignment(page_html, (name,))
+            if value is not None:
+                payloads.append(value)
+        payloads.extend(cls._extract_script_payloads(page_html, assignment_names + ("__NEXT_DATA__", "meta-preload-data")))
+        # Pixiv 的 meta-preload-data 经常是 HTML 属性中的 JSON。
+        for tag in re.findall(r"<meta\b[^>]*>", page_html, re.IGNORECASE):
+            if not re.search(r"(?:id|name)=[\"']meta-preload-data[\"']", tag, re.IGNORECASE):
+                continue
+            content = re.search(r"content=[\"'](.*?)[\"']", tag, re.IGNORECASE | re.DOTALL)
+            if content:
+                value = cls._decode_embedded_json(html.unescape(content.group(1)))
+                if value is not None:
+                    payloads.append(value)
+
+        all_images: list[str] = []
+        all_videos: list[str] = []
+        for payload in payloads:
+            if platform == "acfun" and isinstance(payload, dict):
+                result["title"] = result.get("title") or str(payload.get("title") or "")
+                result["description"] = result.get("description") or str(payload.get("description") or "")
+                result["author"] = result.get("author") or str((payload.get("user") or {}).get("name") or "")
+                current = payload.get("currentVideoInfo") or {}
+                raw_play = current.get("ksPlayJson") if isinstance(current, dict) else None
+                if isinstance(raw_play, str):
+                    try:
+                        raw_play = json.loads(raw_play.replace('\\\\"', '"').replace('\\"', '"'))
+                    except (TypeError, ValueError):
+                        raw_play = None
+                if isinstance(raw_play, dict):
+                    representations = ((raw_play.get("adaptationSet") or [{}])[0].get("representation") or [])
+                    for representation in representations:
+                        if isinstance(representation, dict) and representation.get("url"):
+                            all_videos.append(str(representation["url"]))
+            elif platform == "kuaishou":
+                for item in cls._walk_payload(payload):
+                    photo = item.get("photo") if isinstance(item.get("photo"), dict) else item
+                    if not isinstance(photo, dict):
+                        continue
+                    result["title"] = result.get("title") or str(photo.get("caption") or "")
+                    result["author"] = result.get("author") or str(photo.get("userName") or photo.get("name") or "")
+                    all_images.extend(cls._payload_urls(photo, video=False))
+                    all_videos.extend(cls._payload_urls(photo, video=True))
+            elif platform == "weibo":
+                for item in cls._walk_payload(payload):
+                    result["title"] = result.get("title") or str(item.get("title") or item.get("status_title") or "")
+                    result["description"] = result.get("description") or str(item.get("text") or item.get("content") or "")
+                    user = item.get("user") or item.get("userinfo") or {}
+                    if isinstance(user, dict):
+                        result["author"] = result.get("author") or str(user.get("screen_name") or user.get("screenName") or "")
+                    all_images.extend(cls._payload_urls(item, video=False))
+                    all_videos.extend(cls._payload_urls(item, video=True))
+            elif platform == "pixiv":
+                for item in cls._walk_payload(payload):
+                    result["title"] = result.get("title") or str(item.get("title") or "")
+                    result["description"] = result.get("description") or str(item.get("description") or item.get("caption") or "")
+                    user = item.get("user") or {}
+                    if isinstance(user, dict):
+                        result["author"] = result.get("author") or str(user.get("name") or user.get("userName") or "")
+                    all_images.extend(cls._payload_urls(item, video=False))
+            else:
+                for item in cls._walk_payload(payload):
+                    result["title"] = result.get("title") or str(item.get("title") or item.get("desc") or item.get("caption") or item.get("headline") or "")
+                    result["description"] = result.get("description") or str(item.get("description") or item.get("desc") or item.get("text") or "")
+                    user = item.get("author") or item.get("user") or item.get("owner") or {}
+                    if isinstance(user, dict):
+                        result["author"] = result.get("author") or str(user.get("name") or user.get("nickname") or user.get("screen_name") or "")
+                    all_images.extend(cls._payload_urls(item, video=False))
+                    all_videos.extend(cls._payload_urls(item, video=True))
+
+        html_images, html_videos = cls._extract_media_urls_from_html(page_html)
+        result["image_urls"] = list(dict.fromkeys([*result.get("image_urls", []), *all_images, *html_images]))[:30]
+        result["video_urls"] = list(dict.fromkeys([*result.get("video_urls", []), *all_videos, *html_videos]))[:30]
+        if not result.get("text") and result.get("description"):
+            result["text"] = result["description"]
+        return result
+
+    async def _merge_weibo_api_result(self, normalized: str, result: dict[str, Any]) -> dict[str, Any]:
+        """参考 AstrBot 的 m.weibo statuses/show，补足微博正文、图片和视频。"""
+        parsed = urlparse(normalized)
+        wid = ""
+        for pattern in (r"/status/(\d+)", r"/detail/(\d+)"):
+            match = re.search(pattern, parsed.path, re.IGNORECASE)
+            if match:
+                wid = match.group(1)
+                break
+        if not wid or not (wid.isdigit() or re.fullmatch(r"[0-9A-Za-z]+", wid)):
+            return result
+        api_url = "https://m.weibo.cn/statuses/show?id=" + quote(wid, safe="")
+        payload = await self._request_json(api_url, headers={
+            **self._generic_headers("weibo"),
+            "Accept": "application/json, text/plain, */*",
+            "Origin": "https://m.weibo.cn",
+            "Referer": f"https://m.weibo.cn/detail/{wid}",
+            "X-Requested-With": "XMLHttpRequest",
+        })
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return result
+        result["title"] = result.get("title") or str(data.get("status_title") or data.get("title") or "")
+        result["description"] = result.get("description") or self._clean_text(data.get("text") or data.get("content") or "")
+        result["text"] = result.get("text") or result["description"]
+        user = data.get("user") or data.get("userinfo") or {}
+        if isinstance(user, dict):
+            result["author"] = result.get("author") or str(user.get("screen_name") or user.get("screenName") or "")
+        image_urls = []
+        for pic in data.get("pics") or []:
+            if isinstance(pic, dict):
+                large = pic.get("large") or {}
+                image_urls.append(str((large.get("url") if isinstance(large, dict) else large) or pic.get("url") or ""))
+        page_info = data.get("page_info") or {}
+        if isinstance(page_info, dict):
+            urls = page_info.get("urls") or {}
+            if isinstance(urls, dict):
+                result["video_urls"] = [*result.get("video_urls", []), *[str(value) for value in urls.values() if isinstance(value, str)]]
+            cover = page_info.get("page_pic") or {}
+            if isinstance(cover, dict):
+                image_urls.append(str(cover.get("url") or ""))
+        result["image_urls"] = list(dict.fromkeys([*result.get("image_urls", []), *[item for item in image_urls if item.startswith(("http://", "https://"))]]))[:30]
+        return result
+
+    async def _merge_weibo_article_result(self, normalized: str, result: dict[str, Any]) -> dict[str, Any]:
+        parsed = urlparse(normalized)
+        article_id = (parse_qs(parsed.query).get("id") or [""])[0]
+        if not article_id:
+            match = re.search(r"/article/(?:m/)?(?:show/)?(?:id/)?(\d+)", parsed.path, re.IGNORECASE)
+            article_id = match.group(1) if match else ""
+        if not article_id.isdigit():
+            return result
+        payload = await self._request_json_post(
+            "https://card.weibo.com/article/m/aj/detail",
+            data={"_rid": article_id, "id": article_id},
+            headers={**self._generic_headers("weibo"), "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return result
+        result["title"] = result.get("title") or str(data.get("title") or "")
+        result["author"] = result.get("author") or str((data.get("userinfo") or {}).get("screen_name") if isinstance(data.get("userinfo"), dict) else "")
+        content = str(data.get("content") or "")
+        if content:
+            result["description"] = result.get("description") or self._clean_text(re.sub(r"<[^>]+>", " ", content))
+            result["text"] = result.get("text") or result["description"]
+            article_images = re.findall(r"(?:src|data-src)=[\"'](https?://[^\"']+)", content, re.IGNORECASE)
+            result["image_urls"] = list(dict.fromkeys([*result.get("image_urls", []), *article_images]))[:30]
+        if data.get("url"):
+            result["canonical_url"] = str(data["url"])
+        return result
+
+    async def _merge_weibo_fid_result(self, normalized: str, result: dict[str, Any]) -> dict[str, Any]:
+        parsed = urlparse(normalized)
+        fid = (parse_qs(parsed.query).get("fid") or [""])[0]
+        if not fid:
+            return result
+        api_url = f"https://h5.video.weibo.com/api/component?page=/show/{quote(fid, safe=':')}"
+        payload = await self._request_json_post(
+            api_url,
+            data='data={"Component_Play_Playinfo":{"oid":"' + fid + '"}}',
+            headers={**self._generic_headers("weibo"), "Content-Type": "application/x-www-form-urlencoded", "Referer": normalized},
+        )
+        data = ((payload.get("data") or {}).get("Component_Play_Playinfo") if isinstance(payload, dict) else None)
+        if not isinstance(data, dict):
+            return result
+        result["title"] = result.get("title") or str(data.get("title") or "")
+        result["description"] = result.get("description") or self._clean_text(data.get("text") or "")
+        result["text"] = result.get("text") or result["description"]
+        user = ((data.get("reward") or {}).get("user") if isinstance(data.get("reward"), dict) else {})
+        if isinstance(user, dict):
+            result["author"] = result.get("author") or str(user.get("name") or "")
+        cover = str(data.get("cover_image") or "")
+        if cover.startswith("//"):
+            cover = "https:" + cover
+        if cover.startswith(("http://", "https://")):
+            result["image_urls"] = list(dict.fromkeys([*result.get("image_urls", []), cover]))[:30]
+        urls = data.get("urls")
+        if isinstance(urls, dict):
+            result["video_urls"] = list(dict.fromkeys([*result.get("video_urls", []), *[str(value) if str(value).startswith(("http://", "https://")) else "https:" + str(value) for value in urls.values() if value]]))[:30]
+        elif isinstance(data.get("stream_url"), str):
+            result["video_urls"] = list(dict.fromkeys([*result.get("video_urls", []), str(data["stream_url"])]))[:30]
+        return result
+
     async def resolve_generic(self, platform: str, url: str) -> dict[str, Any]:
         normalized = normalize_url(url)
         result: dict[str, Any] = {
@@ -273,6 +614,17 @@ class ExtendedContentService:
         try:
             page = await self._request_text(normalized, headers=self._generic_headers(platform))
             result.update(self._parse_page(normalized, page))
+            result = self._merge_special_payload(platform, page, result)
+            if platform == "weibo":
+                try:
+                    result = await self._merge_weibo_api_result(normalized, result)
+                    path_lower = urlparse(normalized).path.lower()
+                    if "article" in path_lower or "ttarticle" in path_lower or "article" in urlparse(normalized).query.lower():
+                        result = await self._merge_weibo_article_result(normalized, result)
+                    if urlparse(normalized).netloc.lower() == "video.weibo.com":
+                        result = await self._merge_weibo_fid_result(normalized, result)
+                except Exception:
+                    pass
         except Exception as exc:
             # 登录、地区限制或风控页面不可读时，仍返回原链接，避免把 HTML 当 JSON 抛给 Agent。
             result["error"] = self._clean_text(exc)
@@ -290,6 +642,26 @@ class ExtendedContentService:
         result["video_url"] = direct_videos[0] if direct_videos else ""
         result["source_url"] = normalized
         return result
+
+    async def build_bilibili_special_report(self, url: str) -> str:
+        """B站非视频链接的公开页面降级解析（动态、专栏、直播、收藏夹、Opus 等）。"""
+        result = await self.resolve_generic("bilibili", url)
+        lines = [
+            "[Platform] bilibili",
+            "[Type] special_content",
+            f"[Title] {result.get('title') or 'B站内容'}",
+            f"[Author] {result.get('author') or '未知'}",
+            f"[Source URL] {result.get('canonical_url') or result.get('source_url')}",
+        ]
+        text = result.get("description") or result.get("text")
+        if text:
+            lines.extend(["", "[Content]", truncate_text(str(text), self._get_cfg().MAX_CONTENT_CHARS, 6000)])
+        if result.get("image_urls"):
+            lines.append(f"[Images] {len(result['image_urls'])} 张")
+            lines.extend(f"- {item}" for item in result["image_urls"][:20])
+        if result.get("video_url"):
+            lines.extend(["[Video URL]", str(result["video_url"])])
+        return "\n".join(lines)
 
     async def build_generic_report(self, platform: str, url: str) -> str:
         result = await self.resolve_generic(platform, url)

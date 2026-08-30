@@ -3,13 +3,13 @@
 ## 提供能力
 
 - `parse_supported_content_link`
-  - 自动识别并解析：B站、知乎、抖音、小红书、微信文章、小黑盒、百度贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手
-  - B站返回视频元信息，并优先抓取公开字幕；无字幕时可自动下载音频并转写
+  - 自动识别并解析：B站、知乎、抖音、小红书、微信文章、小黑盒、百度贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手、微博
+  - B站支持视频、动态、专栏、Opus、直播、收藏夹等链接；视频返回元信息并优先抓取公开字幕，特殊页面返回公开正文和图片
   - 知乎返回正文 Markdown，适合继续总结或问答
   - 抖音、小红书返回标题、作者、正文及公开可用的图片/视频媒体信息
   - 微信文章返回标题、作者、发布时间、摘要和正文文本
   - 小黑盒支持帖子、游戏详情及 API 分享链接；百度贴吧、NGA 支持帖子标题、作者、正文和页面图片提取
-  - 新增国际平台和短视频平台使用页面公开的 OpenGraph、Twitter Card、JSON-LD、canonical 等元数据；YouTube 额外尝试公开 oEmbed
+  - 微博参考 AstrBot 解析器补充 statuses/show、文章详情和视频 fid 接口；Pixiv 支持 artworks 链接及 `pid123` / `pixivid123` 文本；快手、AcFun、微信视频号及国际平台会优先读取页面公开初始状态、OpenGraph、Twitter Card、JSON-LD、canonical 等元数据；YouTube 额外尝试公开 oEmbed
   - 登录、地区限制、反爬或动态渲染导致页面不可读时，会保留规范化源链接并降级返回可用元数据，不把 HTML 错误页当作 JSON 抛出
 
 - `summarize_content_link`
@@ -52,6 +52,7 @@
 - `ENABLE_IWARA`：Iwara
 - `ENABLE_PIXIV`：Pixiv
 - `ENABLE_KUAISHOU`：快手
+- `ENABLE_WEIBO`：微博
 
 ## 配置项
 
@@ -86,7 +87,7 @@
 
 ## 说明
 
-通用页面解析不承诺绕过登录、地区限制、验证码或平台风控，也不会伪造平台私有接口。只有页面公开暴露且明确判定为可直接下载的媒体 URL 才会尝试发送；页面只提供封面或元数据时，将发送封面（如可下载）和文字总结。
+通用页面解析不承诺绕过登录、地区限制、验证码或平台风控。专用接口仅使用公开页面已经使用的接口，失败时自动回退到页面元数据，不会把 HTML 错误页当 JSON 解析。只有页面公开暴露且明确判定为可直接下载的媒体 URL 才会尝试发送；页面只提供封面或元数据时，将发送封面（如可下载）和文字总结。网易云音乐不在本插件支持范围内。
 
 ## B站 Cookie 获取方法
 
