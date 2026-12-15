@@ -1,8 +1,10 @@
 import re
 
+BILI_SHORT_DOMAINS = ("b23.tv", "bili2233.cn", "bili23.cn", "bili33.cn")
+_BILI_SHORT_DOMAIN_PATTERN = "|".join(map(re.escape, BILI_SHORT_DOMAINS))
 BILI_URL_RE = re.compile(
-    r"https?://(?:(?:www\.|m\.)?bilibili\.com/(?:video|read/cv|opus|dynamic|favlist|live|audio|space)/[^\s'\"<>]+|"
-    r"b23\.tv/[^\s'\"<>]+|bili2233\.cn/[^\s'\"<>]+)",
+    r"https?://(?:(?:www\.|m\.)?bilibili\.com/(?:video|read/cv|opus|dynamic|favlist|live|audio|space)|"
+    rf"{_BILI_SHORT_DOMAIN_PATTERN})/[^\s'\"<>]+",
     re.IGNORECASE,
 )
 BILI_BVID_RE = re.compile(r"(?<![0-9A-Za-z])(BV[0-9A-Za-z]{10})(?![0-9A-Za-z])", re.IGNORECASE)

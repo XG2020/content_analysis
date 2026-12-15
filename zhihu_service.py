@@ -11,8 +11,6 @@ from typing import Any, Optional, Callable
 from .common import (
     ZHIHU_HEADERS,
     format_count,
-    merge_cookie_header,
-    parse_cookie_header,
 )
 from .constants import (
     ZHIHU_ANSWER_RE,
@@ -153,12 +151,6 @@ class ZhihuService:
 
     def _get_headers(self) -> dict[str, str]:
         headers = dict(ZHIHU_HEADERS)
-        cookie = str(self._get_cfg().ZHIHU_COOKIE or "").strip()
-        cookie_dict = parse_cookie_header(cookie)
-        if cookie_dict:
-            headers = merge_cookie_header(headers, cookie_dict)
-        elif cookie:
-            headers["Cookie"] = cookie
         headers.setdefault(
             "Accept",
             "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7",

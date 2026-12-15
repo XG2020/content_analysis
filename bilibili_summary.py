@@ -17,15 +17,15 @@ from .common import (
     format_count,
     format_datetime,
     format_timestamp,
-    merge_cookie_header,
-    parse_cookie_header,
+    is_bilibili_host,
     safe_filename,
     normalize_url,
 )
+from .cookie_store import CookieStore
 from .constants import (
     BILI_AID_JSON_RE,
     BILI_BVID_RE,
-    BILI_URL_RE,
+    BILI_SHORT_DOMAINS,
     WBI_MIXIN_KEY_ENC_TAB,
 )
 
@@ -58,27 +58,18 @@ class BilibiliSummaryService:
         *,
         get_cfg: Callable[[], Any],
         make_client: Callable[..., Any],
+        get_cookie_store: Callable[[], CookieStore],
         summarize_content: Callable[[str, Optional[str]], Awaitable[str]],
         summarize_content_with_prompt: Callable[..., Awaitable[str]],
         get_media_cache_dir: Callable[[AgentCtx], Path],
     ) -> None:
         self._get_cfg = get_cfg
         self._make_client = make_client
+        self._get_cookie_store = get_cookie_store
         self._summarize_content = summarize_content
         self._summarize_content_with_prompt = summarize_content_with_prompt
         self._get_media_cache_dir = get_media_cache_dir
         self._wbi_cache: Optional[tuple[str, float]] = None
-        self._buvid3 = str(hashlib.md5(str(time.time()).encode()).hexdigest()) + "infoc"
-
-    def _get_bili_cookie_dict(self) -> dict[str, str]:
-        cookie = str(self._get_cfg().BILIBILI_COOKIE or "").strip()
-        cookie_dict = parse_cookie_header(cookie)
-        if "buvid3" not in cookie_dict:
-            cookie_dict["buvid3"] = self._buvid3
-        return cookie_dict
-
-    def _get_bili_headers(self) -> dict[str, str]:
-        return merge_cookie_header(BILI_HEADERS, self._get_bili_cookie_dict())
 
     async def _http_get_json(
         self,
@@ -97,16 +88,20 @@ class BilibiliSummaryService:
 
     async def resolve_bili_url(self, url: str) -> str:
         cleaned = normalize_url(url)
-        if "b23.tv" not in cleaned.lower():
+        if urllib.parse.urlparse(cleaned).hostname not in BILI_SHORT_DOMAINS:
             return cleaned
-        async with self._make_client(headers=self._get_bili_headers()) as client:
+        # 短链仅用于获取跳转地址，不携带或更新主站登录 Cookie。
+        async with self._make_client(headers=BILI_HEADERS, use_runtime_cookies=False) as client:
             response = await client.get(cleaned)
-        return str(response.url)
+        resolved = str(response.url)
+        if not is_bilibili_host(urllib.parse.urlparse(resolved).hostname or ""):
+            raise ValueError("B站短链未跳转到 bilibili.com 页面")
+        return resolved
 
     async def _fetch_bili_view_by_params(self, params: dict[str, Any]) -> dict[str, Any]:
         data = await self._http_get_json(
             "https://api.bilibili.com/x/web-interface/view",
-            headers=self._get_bili_headers(),
+            headers=BILI_HEADERS,
             params=params,
         )
         if data.get("code") != 0:
@@ -117,7 +112,7 @@ class BilibiliSummaryService:
         return view
 
     async def _fetch_bili_html(self, url: str) -> str:
-        async with self._make_client(headers=self._get_bili_headers()) as client:
+        async with self._make_client(headers=BILI_HEADERS) as client:
             response = await client.get(url)
         response.raise_for_status()
         return response.text
@@ -171,7 +166,7 @@ class BilibiliSummaryService:
 
         data = await self._http_get_json(
             "https://api.bilibili.com/x/player/v2",
-            headers=self._get_bili_headers(),
+            headers=BILI_HEADERS,
             params={"bvid": bvid, "cid": cid},
         )
         subtitle_block = ((data.get("data") or {}).get("subtitle") or {}).get("subtitles") or []
@@ -204,7 +199,7 @@ class BilibiliSummaryService:
         if subtitle_url.startswith("//"):
             subtitle_url = "https:" + subtitle_url
 
-        async with self._make_client(headers=self._get_bili_headers()) as client:
+        async with self._make_client(headers=BILI_HEADERS) as client:
             response = await client.get(subtitle_url)
         response.raise_for_status()
         payload = response.json()
@@ -273,7 +268,7 @@ class BilibiliSummaryService:
         output_dir = self._get_media_cache_dir(_ctx) / "audio"
         output_dir.mkdir(parents=True, exist_ok=True)
         ytdlp = dynamic_import_pkg("yt-dlp>=2025.1.15", import_name="yt_dlp")
-        cookie_file = self._write_bili_cookie_file(output_dir)
+        cookies = await self._get_cookie_store().bilibili_cookies()
         audio_format = self._audio_quality_to_format(self._get_cfg().BILIBILI_AUDIO_QUALITY)
         filename_prefix = f"{safe_filename(title, 'bilibili_audio')}_{int(time.time())}"
         outtmpl = str(output_dir / f"{filename_prefix}.%(ext)s")
@@ -287,12 +282,12 @@ class BilibiliSummaryService:
                 "no_warnings": True,
                 "overwrites": True,
                 "retries": 2,
-                "http_headers": self._get_bili_headers(),
+                "http_headers": dict(BILI_HEADERS),
             }
-            if cookie_file and cookie_file.exists():
-                opts["cookiefile"] = str(cookie_file)
 
             with ytdlp.YoutubeDL(opts) as ydl:
+                for cookie in cookies:
+                    ydl.cookiejar.set_cookie(cookie)
                 info = ydl.extract_info(source_url, download=True)
                 if not isinstance(info, dict):
                     raise RuntimeError("yt-dlp 未返回有效音频信息")
@@ -623,25 +618,11 @@ class BilibiliSummaryService:
             model_group=model_group,
         )
 
-    def _write_bili_cookie_file(self, output_dir: Path) -> Optional[Path]:
-        cookie_dict = self._get_bili_cookie_dict()
-        if not cookie_dict or not any(cookie_dict.values()):
-            return None
-
-        cookie_file = output_dir / "bilibili_cookies.txt"
-        lines = ["# Netscape HTTP Cookie File"]
-        for name, value in cookie_dict.items():
-            if not value:
-                continue
-            lines.append(f".bilibili.com\tTRUE\t/\tFALSE\t0\t{name}\t{value}")
-        cookie_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return cookie_file
-
     async def _fetch_wbi_mixin_key(self) -> str:
         if self._wbi_cache and time.time() - self._wbi_cache[1] < 86400:
             return self._wbi_cache[0]
 
-        data = await self._http_get_json("https://api.bilibili.com/x/web-interface/nav", headers=self._get_bili_headers())
+        data = await self._http_get_json("https://api.bilibili.com/x/web-interface/nav", headers=BILI_HEADERS)
         wbi_img = (data.get("data") or {}).get("wbi_img") or {}
         img_url = str(wbi_img.get("img_url") or "")
         sub_url = str(wbi_img.get("sub_url") or "")
@@ -668,7 +649,7 @@ class BilibiliSummaryService:
     async def search_bili_up(self, keyword: str) -> Optional[dict[str, str]]:
         data = await self._http_get_json(
             "https://api.bilibili.com/x/web-interface/search/type",
-            headers=self._get_bili_headers(),
+            headers=BILI_HEADERS,
             params={
                 "search_type": "bili_user",
                 "keyword": keyword,
@@ -699,7 +680,7 @@ class BilibiliSummaryService:
         params = await self.sign_wbi_params({"mid": mid})
         data = await self._http_get_json(
             "https://api.bilibili.com/x/space/wbi/acc/info",
-            headers=self._get_bili_headers(),
+            headers=BILI_HEADERS,
             params=params,
         )
         if data.get("code") != 0:
@@ -725,7 +706,7 @@ class BilibiliSummaryService:
         )
         data = await self._http_get_json(
             "https://api.bilibili.com/x/space/wbi/arc/search",
-            headers=self._get_bili_headers(),
+            headers=BILI_HEADERS,
             params=params,
         )
         if data.get("code") != 0:
@@ -753,7 +734,7 @@ class BilibiliSummaryService:
     async def download_bilibili_video_to_sandbox(self, _ctx: AgentCtx, source_url: str, title: str) -> str:
         output_dir = self._get_media_cache_dir(_ctx)
         ytdlp = dynamic_import_pkg("yt-dlp>=2025.1.15", import_name="yt_dlp")
-        cookie_file = self._write_bili_cookie_file(output_dir)
+        cookies = await self._get_cookie_store().bilibili_cookies()
         filename_prefix = f"{safe_filename(title, 'bilibili_video')}_{int(time.time())}"
         outtmpl = str(output_dir / f"{filename_prefix}.%(ext)s")
         
@@ -784,10 +765,8 @@ class BilibiliSummaryService:
                 "no_warnings": True,
                 "overwrites": True,
                 "retries": 2,
-                "http_headers": self._get_bili_headers(),
+                "http_headers": dict(BILI_HEADERS),
             }
-            if cookie_file and cookie_file.exists():
-                base_opts["cookiefile"] = str(cookie_file)
             if ffmpeg_location:
                 base_opts["ffmpeg_location"] = ffmpeg_location
 
@@ -801,6 +780,8 @@ class BilibiliSummaryService:
                 )
             else:
                 with ytdlp.YoutubeDL({**base_opts, "skip_download": True}) as ydl:
+                    for cookie in cookies:
+                        ydl.cookiejar.set_cookie(cookie)
                     info = ydl.extract_info(source_url, download=False)
                 formats = info.get("formats") or []
                 candidates: list[tuple[tuple[int, int, float, float], str]] = []
@@ -834,6 +815,8 @@ class BilibiliSummaryService:
                     opts["merge_output_format"] = "mp4"
                 try:
                     with ytdlp.YoutubeDL(opts) as ydl:
+                        for cookie in cookies:
+                            ydl.cookiejar.set_cookie(cookie)
                         info = ydl.extract_info(source_url, download=True)
                         if not isinstance(info, dict):
                             raise RuntimeError("yt-dlp 未返回有效视频信息")

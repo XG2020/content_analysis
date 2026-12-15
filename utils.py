@@ -17,9 +17,6 @@ from nekro_agent.api import core
 
 from .common import (
     USER_AGENT,
-    make_client,
-    parse_cookie_header,
-    merge_cookie_header,
     truncate_text,
     format_count,
     format_datetime,

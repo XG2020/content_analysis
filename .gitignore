@@ -5,3 +5,9 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# Local plugin configuration and cookies
+config.yaml
+runtime_cookies.json
+runtime_cookies.*.tmp
+bilibili_cookies.txt

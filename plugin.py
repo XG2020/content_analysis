@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from functools import lru_cache
 from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any, Optional
@@ -27,9 +28,11 @@ from .common import (
     make_client,
     normalize_url,
 )
+from .cookie_store import CookieStore
 from .constants import (
     BILI_BVID_RE,
     BILI_AID_RE,
+    BILI_SHORT_DOMAINS,
     BILI_URL_RE,
     NGA_URL_RE,
     TIEBA_URL_RE,
@@ -74,11 +77,20 @@ plugin = NekroPlugin(
     module_name="content_analysis",
     description="整合 B 站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手、微博的链接解析与内容提取能力",
     author="XGGM",
-    version="1.5.0",
+    version="1.6.0",
     url="https://github.com/XG2020/content_analysis",
     allow_sleep=True,
     sleep_brief="用于读取 B 站、知乎、抖音、小红书、微信文章、小黑盒、贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手、微博链接内容，只在需要解析外部内容时激活。",
 )
+
+
+def _cookie_field(platform: str):
+    return Field(
+        default="",
+        title=f"{platform} Cookie",
+        description=f"可选，填写{platform}的 Cookie 请求头内容。更新或清空后，该平台旧缓存将失效。",
+        json_schema_extra=ExtraField(is_secret=True, required=False).model_dump(),
+    )
 
 
 class ContentAgentConfig(ConfigBase):
@@ -102,18 +114,25 @@ class ContentAgentConfig(ConfigBase):
     ENABLE_KUAISHOU: bool = Field(default=True, title="启用快手解析", description="是否启用快手和 Kwai 链接解析")
     ENABLE_WEIBO: bool = Field(default=True, title="启用微博解析", description="是否启用微博博文、视频和文章链接解析")
 
-    BILIBILI_COOKIE: str = Field(
-        default="",
-        title="B站 Cookie",
-        description="用于访问需登录的 B站内容、提升视频下载与接口请求成功率的完整 Cookie 字符串",
-        json_schema_extra=ExtraField(is_secret=True, required=False).model_dump(),
-    )
-    ZHIHU_COOKIE: str = Field(
-        default="",
-        title="知乎 Cookie",
-        description="用于访问知乎回答/文章详情的完整 Cookie 字符串",
-        json_schema_extra=ExtraField(is_secret=True, required=False).model_dump(),
-    )
+    BILIBILI_COOKIE: str = _cookie_field("B站")
+    ZHIHU_COOKIE: str = _cookie_field("知乎")
+    DOUYIN_COOKIE: str = _cookie_field("抖音")
+    XIAOHONGSHU_COOKIE: str = _cookie_field("小红书")
+    WECHAT_ARTICLE_COOKIE: str = _cookie_field("微信文章")
+    XIAOHEIHE_COOKIE: str = _cookie_field("小黑盒")
+    TIEBA_COOKIE: str = _cookie_field("百度贴吧")
+    NGA_COOKIE: str = _cookie_field("NGA")
+    WECHAT_CHANNELS_COOKIE: str = _cookie_field("微信视频号")
+    ACFUN_COOKIE: str = _cookie_field("AcFun")
+    YOUTUBE_COOKIE: str = _cookie_field("YouTube")
+    TIKTOK_COOKIE: str = _cookie_field("TikTok")
+    INSTAGRAM_COOKIE: str = _cookie_field("Instagram")
+    TWITTER_COOKIE: str = _cookie_field("Twitter / X")
+    IWARA_COOKIE: str = _cookie_field("Iwara")
+    PIXIV_COOKIE: str = _cookie_field("Pixiv")
+    KUAISHOU_COOKIE: str = _cookie_field("快手")
+    WEIBO_COOKIE: str = _cookie_field("微博")
+
     REQUEST_TIMEOUT: int = Field(
         default=20,
         title="请求超时秒数",
@@ -276,13 +295,25 @@ _extended_content_service: Optional[ExtendedContentService] = None
 _auto_parse_message_cache: dict[str, float] = {}
 
 
-def _make_client(timeout: Optional[int] = None, headers: Optional[dict[str, str]] = None):
+@lru_cache(maxsize=1)
+def _get_cookie_store() -> CookieStore:
+    data_dir = getattr(plugin, "get_plugin_data_dir", None) or plugin.get_plugin_path
+    return CookieStore(Path(data_dir()) / "runtime_cookies.json", get_cfg)
+
+
+def _make_client(
+    timeout: Optional[int] = None,
+    headers: Optional[dict[str, str]] = None,
+    *,
+    use_runtime_cookies: bool = True,
+):
     cfg = get_cfg()
     return make_client(
         request_timeout=cfg.REQUEST_TIMEOUT,
         default_proxy=getattr(core.config, "DEFAULT_PROXY", None) if cfg.ENABLE_DEFAULT_PROXY else None,
         timeout=timeout,
         headers=headers,
+        cookie_store=_get_cookie_store() if use_runtime_cookies else None,
     )
 
 
@@ -356,6 +387,7 @@ def _get_bilibili_summary_service() -> BilibiliSummaryService:
         _bilibili_summary_service = BilibiliSummaryService(
             get_cfg=get_cfg,
             make_client=_make_client,
+            get_cookie_store=_get_cookie_store,
             summarize_content=_summarize_content,
             summarize_content_with_prompt=_summarize_content_with_prompt,
             get_media_cache_dir=_get_media_cache_dir,
@@ -511,11 +543,8 @@ def _is_auto_parse_chat_allowed(chat_key: str) -> bool:
 
 def _is_bilibili_video_url(url: str) -> bool:
     """区分 B站视频链接与动态、专栏、直播、收藏夹等特殊链接。"""
-    normalized = normalize_url(url).lower()
-    if "b23.tv/" in normalized or "bili2233.cn/" in normalized:
-        return True
-    path = urlparse(normalized).path
-    return path.startswith("/video/") or "/video/" in path
+    parsed = urlparse(normalize_url(url))
+    return parsed.hostname in BILI_SHORT_DOMAINS or "/video/" in parsed.path.lower()
 
 
 def _extract_bilibili_mid(text: str) -> Optional[str]:
@@ -1033,3 +1062,4 @@ async def clean_up() -> None:
     _xiaohongshu_service = None
     _extended_content_service = None
     _auto_parse_message_cache.clear()
+    _get_cookie_store.cache_clear()

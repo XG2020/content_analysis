@@ -5,6 +5,7 @@
 - `parse_supported_content_link`
   - 自动识别并解析：B站、知乎、抖音、小红书、微信文章、小黑盒、百度贴吧、NGA、微信视频号、AcFun、YouTube、TikTok、Instagram、Twitter/X、Iwara、Pixiv、快手、微博
   - B站支持视频、动态、专栏、Opus、直播、收藏夹等链接；视频返回元信息并优先抓取公开字幕，特殊页面返回公开正文和图片
+  - B站视频短链支持 `bili2233.cn`、`bili23.cn`、`bili33.cn`，并保留对 `b23.tv` 的兼容
   - 知乎返回正文 Markdown，适合继续总结或问答
   - 抖音、小红书返回标题、作者、正文及公开可用的图片/视频媒体信息
   - 微信文章返回标题、作者、发布时间、摘要和正文文本
@@ -56,8 +57,7 @@
 
 ## 配置项
 
-- `BILIBILI_COOKIE`：用于访问需登录的 B站内容，并提升接口请求、字幕抓取和视频下载成功率
-- `ZHIHU_COOKIE`：用于抓取知乎回答/文章正文
+- 各平台可选的 Cookie 配置见 [Cookie 持久化](#cookie-持久化)
 - `REQUEST_TIMEOUT`：外部请求超时时间
 - `ENABLE_DEFAULT_PROXY`：是否让本插件跟随系统默认代理访问外部平台
 - `MAX_CONTENT_CHARS`：返回内容最大长度
@@ -75,9 +75,31 @@
 - `ENABLE_AUTO_PARSE_MEDIA_FORWARD`：自动解析时是否附带发送媒体
 - `AUTO_PARSE_CHAT_WHITELIST`：白名单会话，格式如 `group_123456` 或 `private_78910`
 
+## Cookie 持久化
+
+插件默认保存支持平台通过 HTTPS 返回的 Cookie。重启后会继续使用仍有效的记录，包括没有指定过期时间的会话 Cookie。公开内容可以留空配置。需要登录时，在插件配置中填写对应平台的 Cookie 请求头内容，格式为 `名称1=值1; 名称2=值2`。同一插件实例的所有会话共用这套账号，请确认允许访问的会话范围。
+
+| 平台 | 配置项 | 平台 | 配置项 |
+| --- | --- | --- | --- |
+| B站 | `BILIBILI_COOKIE` | 知乎 | `ZHIHU_COOKIE` |
+| 抖音 | `DOUYIN_COOKIE` | 小红书 | `XIAOHONGSHU_COOKIE` |
+| 微信文章 | `WECHAT_ARTICLE_COOKIE` | 微信视频号 | `WECHAT_CHANNELS_COOKIE` |
+| 小黑盒 | `XIAOHEIHE_COOKIE` | 百度贴吧 | `TIEBA_COOKIE` |
+| NGA | `NGA_COOKIE` | AcFun | `ACFUN_COOKIE` |
+| YouTube | `YOUTUBE_COOKIE` | TikTok | `TIKTOK_COOKIE` |
+| Instagram | `INSTAGRAM_COOKIE` | Twitter / X | `TWITTER_COOKIE` |
+| Iwara | `IWARA_COOKIE` | Pixiv | `PIXIV_COOKIE` |
+| 快手 | `KUAISHOU_COOKIE` | 微博 | `WEIBO_COOKIE` |
+
+- **更新与失效**　网站下发的更新按平台、域名、路径和有效期保存，不改写手动配置。修改或清空某个平台的配置后，下次请求会丢弃该平台的旧缓存。平台撤销登录后，需要重新登录并更新配置。
+- **存储位置**　运行时缓存以明文保存到 [NekroAgent 插件数据目录](https://doc.nekro.ai/docs/04_plugin_dev/02_plugin_basics/2.4_storage) 下的 `runtime_cookies.json`。容器部署请持久化数据目录并限制文件访问权限。请勿分享或提交缓存和配置文件。
+- **升级与清理**　首次运行会尝试迁移源码目录下的同名旧文件，已有手动配置的平台优先使用配置。要清除全部运行时记录，请先停用插件，删除数据目录和源码目录下的 `runtime_cookies.json`，再启用插件。要同时退出账号，还需清空对应的配置项。
+- **B站短链与下载**　展开短链时不读写主站登录 Cookie。视频和音频下载器从内存读取 B站 Cookie，不再将其写入媒体共享目录。旧版本生成的 `bilibili_cookies.txt` 可在确认不再使用后移除。
+
 ## 代码结构
 
 - `plugin.py`：负责平台识别、独立开关、方法挂载、自动解析、媒体转发和 service 统一接线
+- `cookie_store.py`：负责平台 Cookie 的作用域、更新、失效和持久化
 - `bilibili_summary.py`：B站字幕提取、音频转写和结构化总结
 - `zhihu_service.py`：知乎正文提取和 Markdown 转换
 - `douyin_service.py`：抖音链接解析、图文/视频信息提取
